@@ -3,9 +3,11 @@
 namespace App\Livewire\BranchDashboard\Accounting\CostAccounting;
 
 use App\Models\Branch;
+use App\Models\Department;
 use App\Models\SaleItem;
 use App\Models\StockMovement;
 use App\Models\ProductionRecord;
+use App\Support\CombinedSalesPoints;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Livewire\Component;
@@ -16,6 +18,7 @@ class Dashboard extends Component
 {
     public $dateFilter = 'monthly'; // daily, weekly, monthly
     public $selectedBranch = 'all';
+    public $selectedDepartment = 'all';
 
     public function render()
     {
@@ -28,12 +31,37 @@ class Dashboard extends Component
 
         $branches = Branch::all();
 
+        $departments = Department::whereHas('category', fn ($q) => $q->where('name', 'Sales'))
+            ->where('is_active', true)
+            ->when($this->selectedBranch !== 'all', function ($q) {
+                $q->where(function ($sub) {
+                    $sub->where('branch_id', $this->selectedBranch)
+                        ->orWhereNull('branch_id');
+                });
+            })
+            ->orderBy('name')
+            ->get();
+
+        $selectedDept = $this->selectedDepartment !== 'all'
+            ? $departments->firstWhere('id', (int) $this->selectedDepartment)
+            : null;
+        $isCombinedMember = $selectedDept && $selectedDept->slug
+            ? CombinedSalesPoints::isMember((string) $selectedDept->slug)
+            : false;
+
         // High Level Summaries
-        $salesQuery = SaleItem::whereHas('sale', function($q) use ($startDate) {
-                $q->where('created_at', '>=', $startDate);
+        $salesQuery = SaleItem::whereHas('sale', function($q) use ($startDate, $selectedDept, $isCombinedMember) {
+                $q->where('created_at', '>=', $startDate)
+                  ->where('status', '!=', 'cancelled');
                 if ($this->selectedBranch !== 'all') {
                     $q->where('branch_id', $this->selectedBranch);
                 }
+                if ($selectedDept && ! $isCombinedMember) {
+                    $q->where('department_id', $selectedDept->id);
+                }
+            })
+            ->when($selectedDept && $isCombinedMember, function ($q) use ($selectedDept) {
+                $q->whereHas('product', fn ($p) => $p->where('sales_department_id', $selectedDept->id));
             })
             ->select(
                 DB::raw('SUM(subtotal) as total_revenue'), 
@@ -74,6 +102,7 @@ class Dashboard extends Component
 
         return view('livewire.branch-dashboard.accounting.cost-accounting.dashboard', [
             'branches' => $branches,
+            'departments' => $departments,
             'totalRevenue' => $totalRevenue,
             'totalCogs' => $totalCogs,
             'grossProfit' => $grossProfit,

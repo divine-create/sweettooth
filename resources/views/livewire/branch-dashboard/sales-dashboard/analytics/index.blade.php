@@ -52,8 +52,8 @@
     
             <!-- Filters -->
             <div class="bg-white dark:bg-gray-800 rounded-lg shadow p-4">
-                <div class="grid grid-cols-1 md:grid-cols-6 gap-4">
-                    <!-- Period Quick Filters -->
+                <div class="grid grid-cols-1 md:grid-cols-7 gap-4">
+                    <!-- Quick Filters -->
                     <div class="col-span-2">
                         <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Quick Filters</label>
                         <div class="flex flex-wrap gap-2">
@@ -62,6 +62,17 @@
                             <button wire:click="setDateRange('this_week')" class="px-3 py-1 rounded {{ $selectedPeriod === 'this_week' ? 'bg-blue-600 text-white' : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300' }}">This Week</button>
                             <button wire:click="setDateRange('this_month')" class="px-3 py-1 rounded {{ $selectedPeriod === 'this_month' ? 'bg-blue-600 text-white' : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300' }}">This Month</button>
                         </div>
+                    </div>
+
+                    <!-- Sales Department Filter -->
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Sales Department</label>
+                        <select wire:model.live="departmentId" class="w-full px-3 py-2 border dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-blue-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white">
+                            <option value="all">All Sales Departments</option>
+                            @foreach($this->salesDepartments as $dept)
+                                <option value="{{ $dept->id }}">{{ $dept->name }}</option>
+                            @endforeach
+                        </select>
                     </div>
 
                     <!-- Custom Date Range -->

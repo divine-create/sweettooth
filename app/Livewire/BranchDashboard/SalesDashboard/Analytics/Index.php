@@ -3,6 +3,7 @@
 namespace App\Livewire\BranchDashboard\SalesDashboard\Analytics;
 
 use App\Helpers\Settings;
+use App\Models\Department;
 use App\Models\Sale;
 use App\Models\SaleItem;
 use App\Models\SalesShift;
@@ -11,6 +12,7 @@ use App\Models\Product;
 use App\Models\ProductType;
 use App\Services\CurrencyFormattingService;
 use App\Services\Reports\AnalyticsSnapshotReportService;
+use App\Support\CombinedSalesPoints;
 use App\Traits\Exportable;
 use Livewire\Component;
 use Livewire\Attributes\Computed;
@@ -52,11 +54,67 @@ class Index extends Component
     public function mount()
     {
         $this->branchId = $this->resolveBranchId();
-        // Super Admin can see all departments, so don't restrict to their department
-        if (!is_super_admin()) {
-            $this->departmentId = auth()->user()->department_id;
-        }
+        // Default to 'all' for Super Admin; otherwise user's department (or 'all' if unset)
+        $this->departmentId = is_super_admin()
+            ? 'all'
+            : (auth()->user()->department_id ?: 'all');
         $this->setDateRange('today');
+    }
+
+    #[Computed]
+    public function salesDepartments()
+    {
+        return Department::whereHas('category', fn ($q) => $q->where('name', 'Sales'))
+            ->where('is_active', true)
+            ->when($this->branchId, function ($q) {
+                $q->where(function ($sub) {
+                    $sub->where('branch_id', $this->branchId)
+                        ->orWhereNull('branch_id');
+                });
+            })
+            ->orderBy('name')
+            ->get();
+    }
+
+    protected function activeDepartment(): ?Department
+    {
+        if (! $this->departmentId || $this->departmentId === 'all') {
+            return null;
+        }
+
+        return $this->salesDepartments->firstWhere('id', (int) $this->departmentId)
+            ?? Department::find($this->departmentId);
+    }
+
+    protected function applySaleDepartmentFilter($query, string $column = 'department_id'): void
+    {
+        $dept = $this->activeDepartment();
+        if (! $dept) {
+            return;
+        }
+
+        if ($dept->slug && CombinedSalesPoints::isMember((string) $dept->slug)) {
+            $query->whereHas('saleItems.product', fn ($p) => $p->where('sales_department_id', $dept->id));
+            return;
+        }
+
+        $query->where($column, $dept->id);
+    }
+
+    public function updatedDepartmentId(): void
+    {
+        unset(
+            $this->salesOverview,
+            $this->paymentBreakdown,
+            $this->orderTypeBreakdown,
+            $this->topSellingProducts,
+            $this->hourlySalesData,
+            $this->dailySalesData,
+            $this->shiftPerformance,
+            $this->categorySales,
+            $this->profitAnalysis
+        );
+        $this->dispatch('refresh-charts');
     }
 
     private function resolveBranchId(): ?string
@@ -144,9 +202,7 @@ class Index extends Component
         return Cache::remember($this->getCacheKey('overview'), 300, function() {
             $query = Sale::query()
                 ->where('branch_id', $this->branchId)
-                ->when(!is_super_admin(), function($q) {
-                    $q->where('department_id', $this->departmentId);
-                })
+                ->tap(fn ($q) => $this->applySaleDepartmentFilter($q))
                 ->whereBetween('sale_time', [$this->dateFrom, $this->dateTo])
                 ->where('status', '!=', 'cancelled');
 
@@ -158,9 +214,7 @@ class Index extends Component
 
             // Cancelled sales for tracking
             $cancelledSales = Sale::where('branch_id', $this->branchId)
-                ->when(!is_super_admin(), function($q) {
-                    $q->where('department_id', $this->departmentId);
-                })
+                ->tap(fn ($q) => $this->applySaleDepartmentFilter($q))
                 ->whereBetween('sale_time', [$this->dateFrom, $this->dateTo])
                 ->where('status', 'cancelled')
                 ->get();
@@ -189,7 +243,7 @@ class Index extends Component
             $prevTo = Carbon::parse($this->dateFrom)->subSecond()->format('Y-m-d H:i:s');
 
             $prevQuery = Sale::where('branch_id', $this->branchId)
-                ->where('department_id', $this->departmentId)
+                ->tap(fn ($q) => $this->applySaleDepartmentFilter($q))
                 ->whereBetween('sale_time', [$prevFrom, $prevTo])
                 ->where('status', '!=', 'cancelled');
 
@@ -230,7 +284,7 @@ class Index extends Component
         return Cache::remember($this->getCacheKey('payments'), 300, function() {
             $query = Payment::whereHas('sale', function($q) {
                 $q->where('branch_id', $this->branchId)
-                  ->where('department_id', $this->departmentId)
+                  ->tap(fn ($sub) => $this->applySaleDepartmentFilter($sub))
                   ->whereBetween('sale_time', [$this->dateFrom, $this->dateTo])
                   ->where('status', '!=', 'cancelled');
             })->where('status', 'completed');
@@ -250,7 +304,7 @@ class Index extends Component
     {
         return Cache::remember($this->getCacheKey('order_types'), 300, function() {
             return Sale::where('branch_id', $this->branchId)
-                ->where('department_id', $this->departmentId)
+                ->tap(fn ($q) => $this->applySaleDepartmentFilter($q))
                 ->whereBetween('sale_time', [$this->dateFrom, $this->dateTo])
                 ->where('status', '!=', 'cancelled')
                 ->select('order_type', DB::raw('SUM(total) as total'), DB::raw('COUNT(*) as count'))
@@ -263,15 +317,19 @@ class Index extends Component
     public function topSellingProducts()
     {
         return Cache::remember($this->getCacheKey('top_products'), 300, function() {
-            $saleFilter = function ($q) {
+            $dept = $this->activeDepartment();
+            $isCombinedMember = $dept && $dept->slug && CombinedSalesPoints::isMember((string) $dept->slug);
+
+            $saleFilter = function ($q) use ($dept, $isCombinedMember) {
                 $q->where('branch_id', $this->branchId)
-                  ->where('department_id', $this->departmentId)
+                  ->when($dept && ! $isCombinedMember, fn ($sub) => $sub->where('department_id', $dept->id))
                   ->whereBetween('sale_time', [$this->dateFrom, $this->dateTo])
                   ->where('status', '!=', 'cancelled');
             };
 
             $products = SaleItem::whereHas('sale', $saleFilter)
                 ->whereNotNull('product_id')
+                ->when($isCombinedMember, fn ($q) => $q->whereHas('product', fn ($p) => $p->where('sales_department_id', $dept->id)))
                 ->with('product')
                 ->select('product_id', DB::raw('SUM(quantity) as total_quantity'), DB::raw('SUM(total) as total_revenue'), DB::raw('COUNT(DISTINCT sale_id) as order_count'))
                 ->groupBy('product_id')
@@ -279,6 +337,7 @@ class Index extends Component
 
             $items = SaleItem::whereHas('sale', $saleFilter)
                 ->whereNotNull('item_id')
+                ->when($isCombinedMember, fn ($q) => $q->whereRaw('1 = 0'))
                 ->with('item')
                 ->select('item_id', DB::raw('SUM(quantity) as total_quantity'), DB::raw('SUM(total) as total_revenue'), DB::raw('COUNT(DISTINCT sale_id) as order_count'))
                 ->groupBy('item_id')
@@ -296,7 +355,7 @@ class Index extends Component
     {
         return Cache::remember($this->getCacheKey('hourly_sales'), 300, function() {
             return Sale::where('branch_id', $this->branchId)
-                ->where('department_id', $this->departmentId)
+                ->tap(fn ($q) => $this->applySaleDepartmentFilter($q))
                 ->whereBetween('sale_time', [$this->dateFrom, $this->dateTo])
                 ->where('status', '!=', 'cancelled')
                 ->select(
@@ -315,7 +374,7 @@ class Index extends Component
     {
         return Cache::remember($this->getCacheKey('daily_sales'), 300, function() {
             return Sale::where('branch_id', $this->branchId)
-                ->where('department_id', $this->departmentId)
+                ->tap(fn ($q) => $this->applySaleDepartmentFilter($q))
                 ->whereBetween('sale_time', [$this->dateFrom, $this->dateTo])
                 ->where('status', '!=', 'cancelled')
                 ->select(
@@ -334,8 +393,15 @@ class Index extends Component
     public function shiftPerformance()
     {
         return Cache::remember($this->getCacheKey('shifts'), 300, function() {
+            $dept = $this->activeDepartment();
+            $shiftDeptId = $dept
+                ? (($dept->slug && CombinedSalesPoints::isMember((string) $dept->slug))
+                    ? Department::where('slug', CombinedSalesPoints::primarySlug((string) $dept->slug))->value('id') ?? $dept->id
+                    : $dept->id)
+                : null;
+
             return SalesShift::where('branch_id', $this->branchId)
-                ->where('department_id', $this->departmentId)
+                ->when($shiftDeptId, fn ($q) => $q->where('department_id', $shiftDeptId))
                 ->whereBetween('shift_date', [
                     Carbon::parse($this->dateFrom)->format('Y-m-d'),
                     Carbon::parse($this->dateTo)->format('Y-m-d')
@@ -366,16 +432,25 @@ class Index extends Component
     public function categorySales()
     {
         return Cache::remember($this->getCacheKey('categories'), 300, function() {
-            return SaleItem::whereHas('sale', function($q) {
+            $dept = $this->activeDepartment();
+            $isCombinedMember = $dept && $dept->slug && CombinedSalesPoints::isMember((string) $dept->slug);
+
+            return SaleItem::whereHas('sale', function($q) use ($dept, $isCombinedMember) {
                 $q->where('branch_id', $this->branchId)
-                  ->where('department_id', $this->departmentId)
+                  ->when($dept && ! $isCombinedMember, fn ($sub) => $sub->where('department_id', $dept->id))
                   ->whereBetween('sale_time', [$this->dateFrom, $this->dateTo])
                   ->where('status', '!=', 'cancelled');
             })
             ->whereNotNull('sale_items.product_id')
             ->join('products', 'sale_items.product_id', '=', 'products.id')
             ->join('product_types', 'products.product_type_id', '=', 'product_types.id')
-            ->where('product_types.department_id', $this->departmentId)
+            ->when($dept, function ($q) use ($dept, $isCombinedMember) {
+                if ($isCombinedMember) {
+                    $q->where('products.sales_department_id', $dept->id);
+                } else {
+                    $q->where('product_types.department_id', $dept->id);
+                }
+            })
             ->select(
                 'product_types.id',
                 'product_types.name as category_name',
@@ -394,12 +469,16 @@ class Index extends Component
     public function profitAnalysis()
     {
         return Cache::remember($this->getCacheKey('profit'), 300, function() {
-            $items = SaleItem::whereHas('sale', function($q) {
+            $dept = $this->activeDepartment();
+            $isCombinedMember = $dept && $dept->slug && CombinedSalesPoints::isMember((string) $dept->slug);
+
+            $items = SaleItem::whereHas('sale', function($q) use ($dept, $isCombinedMember) {
                 $q->where('branch_id', $this->branchId)
-                  ->where('department_id', $this->departmentId)
+                  ->when($dept && ! $isCombinedMember, fn ($sub) => $sub->where('department_id', $dept->id))
                   ->whereBetween('sale_time', [$this->dateFrom, $this->dateTo])
                   ->where('status', '!=', 'cancelled');
             })
+            ->when($dept && $isCombinedMember, fn ($q) => $q->whereHas('product', fn ($p) => $p->where('sales_department_id', $dept->id)))
             ->with('product')
             ->get();
 

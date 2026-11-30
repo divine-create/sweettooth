@@ -17,6 +17,16 @@
             </div>
 
             <div class="w-full sm:w-auto">
+                <label class="block text-sm font-medium text-gray-700 mb-1">Sales Department</label>
+                <select wire:model.live="selectedDepartment" class="w-full sm:w-48 px-4 py-2 border border-gray-300 rounded-lg bg-white focus:ring-2 focus:ring-blue-500">
+                    <option value="all">All Sales Departments</option>
+                    @foreach($departments as $dept)
+                        <option value="{{ $dept->id }}">{{ $dept->name }}</option>
+                    @endforeach
+                </select>
+            </div>
+
+            <div class="w-full sm:w-auto">
                 <label class="block text-sm font-medium text-gray-700 mb-1">Timeframe</label>
                 <select wire:model.live="dateFilter" class="w-full sm:w-48 px-4 py-2 border border-gray-300 rounded-lg bg-white focus:ring-2 focus:ring-blue-500">
                     <option value="daily">Today (Daily)</option>
