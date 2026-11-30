@@ -97,7 +97,7 @@
             @if($requiresDepartment || count($availableDepartments ?? []) > 0)
                 <div>
                     <x-select.native :label="$departmentLabel" wire:model.live="departmentId">
-                        <option value="">{{ $requiresDepartment ? 'Select Department' : 'All Departments / Store' }}</option>
+                        <option value="">{{ $requiresDepartment ? 'Select Department' : ($reportCategory === 'sales' ? 'All Sales Departments' : 'All Departments / Store') }}</option>
                         @foreach($availableDepartments as $dept)
                             <option value="{{ $dept->id }}">{{ $dept->name }}</option>
                         @endforeach

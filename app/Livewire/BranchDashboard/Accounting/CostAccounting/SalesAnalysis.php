@@ -33,21 +33,19 @@ class SalesAnalysis extends Component
             default => Carbon::now()->endOfDay(),
         };
 
-        // Fetch departments that are likely sales departments and have actual sales data
-        $departments = Department::whereHas('category', function($q) {
-            $q->where('name', 'like', '%Sale%')
-              ->orWhere('name', 'like', '%Store%')
-              ->orWhere('name', 'like', '%Front%');
-        })
-        ->whereIn('id', function($query) {
-            $query->select('department_id')->from('sales')->whereNotNull('department_id');
-        })
-        ->get();
+        // Fetch ALL Sales-category departments (including those with zero sales like Concession)
+        $departments = Department::whereHas('category', fn($q) => $q->where('name', 'Sales'))
+            ->where('is_active', true)
+            ->orderBy('name')
+            ->get();
 
-        // If no departments match the above, fallback to all (just in case)
+        // If no departments found, fallback to all
         if ($departments->isEmpty()) {
-            $departments = Department::all();
+            $departments = Department::where('is_active', true)->orderBy('name')->get();
         }
+
+        // Build the sales query — 'all' means all Sales-category departments combined
+        $salesDeptIds = $departments->pluck('id');
 
         $salesQuery = SaleItem::with(['product', 'salesUom'])
             ->select('product_id',
@@ -57,10 +55,14 @@ class SalesAnalysis extends Component
                 DB::raw('SUM(line_cost) as total_cogs'),
                 DB::raw('MIN(sales_uom_id) as sales_uom_id')
             )
-            ->whereHas('sale', function($q) use ($startDate, $endDate) {
+            ->whereHas('sale', function($q) use ($startDate, $endDate, $salesDeptIds) {
                 $q->whereBetween('created_at', [$startDate, $endDate]);
                 if ($this->selectedDepartment !== 'all') {
+                    // Specific department selected
                     $q->where('department_id', $this->selectedDepartment);
+                } else {
+                    // "All Sales Departments" — restrict to sales-category depts only
+                    $q->whereIn('department_id', $salesDeptIds);
                 }
             })
             ->groupBy('product_id')

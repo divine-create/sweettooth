@@ -114,6 +114,15 @@ class Generate extends Component
                 ->get()
                 ->values()
                 ->all();
+
+            // For sales reports, default to "All Sales Departments" (empty departmentId)
+            // so the user sees combined data first rather than landing on one dept.
+            if ($category === 'sales') {
+                $selected = $this->departmentId ?? null;
+                $selectedIsValid = collect($this->availableDepartments)->firstWhere('id', $selected);
+                $this->departmentId = $selectedIsValid ? $selected : null;
+                return;
+            }
         } else {
             $departments = SidebarVisibilityService::getAccessibleDepartments($user);
             $this->availableDepartments = $departments->values()->all();
