@@ -96,23 +96,7 @@ class SalesPerformanceDefinition implements ReportDefinition
                 ->where('status', '!=', 'cancelled')
                 ->get();
 
-            $saleItems = SaleItem::query()
-                ->with(['product.salesDepartment', 'item', 'sale'])
-                ->whereHas('sale', function ($q) use ($branchId, $departmentId, $from, $to, $shiftType) {
-                    $q->where('branch_id', $branchId)
-                        ->when($departmentId, fn($q) => $q->where('department_id', $departmentId))
-                        ->when($shiftType, fn($q) => $q->where(fn($w) => $w
-                            ->whereHas('salesShift', fn($sq) => $sq->where('shift_type', $shiftType))
-                            ->orWhereHas('shift', fn($sq) => $sq->where('shift_type', $shiftType))))
-                        ->when($from && $to, function ($query) use ($from, $to) {
-                            $query->whereBetween('sale_time', [
-                                Carbon::parse($from)->startOfDay(),
-                                Carbon::parse($to)->endOfDay(),
-                            ]);
-                        })
-                        ->where('status', '!=', 'cancelled');
-                })
-                ->get();
+            $saleItems = $sales->flatMap->saleItems->values();
         }
 
         $data = [
@@ -596,7 +580,7 @@ class SalesPerformanceDefinition implements ReportDefinition
 
     private function buildSalesDetails($sales): array
     {
-        return $sales->sortByDesc('sale_time')->map(function ($sale) {
+        return $sales->sortByDesc('sale_time')->take(500)->map(function ($sale) {
             $itemsList = $sale->saleItems->map(function ($item) {
                 $name = $item->product?->name ?? 'Item';
                 $qty = $item->display_quantity ?? $item->quantity;
