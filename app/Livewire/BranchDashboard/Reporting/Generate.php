@@ -219,11 +219,12 @@ class Generate extends Component
     public function updatedPeriodFilter()
     {
         $this->setDateRange();
+        $this->clearReportData();
     }
 
     public function updatedShiftType()
     {
-        // Optional: trigger refresh if needed
+        $this->clearReportData();
     }
 
     public function updatedDepartmentId($value)
@@ -231,6 +232,7 @@ class Generate extends Component
         if ($value) {
             session(['selected_department_id' => $value]);
         }
+        $this->clearReportData();
         $this->refreshSavedReports();
     }
 
@@ -338,10 +340,13 @@ class Generate extends Component
             }
 
             $payload = $service->getReportData();
-            $this->reportData = $payload['report_data'] ?? $payload;
-            $this->summaryMetrics = $payload['summary_metrics'] ?? ($this->reportData['summary_metrics'] ?? []);
-            $this->tablesData = $payload['tables'] ?? ($this->reportData['tables'] ?? []);
-            $this->narrative = $payload['narrative'] ?? ($this->reportData['narrative'] ?? []);
+            $rawReportData = $payload['report_data'] ?? $payload;
+            $this->summaryMetrics = $payload['summary_metrics'] ?? ($rawReportData['summary_metrics'] ?? []);
+            $this->tablesData = $payload['tables'] ?? ($rawReportData['tables'] ?? []);
+            $this->narrative = $payload['narrative'] ?? ($rawReportData['narrative'] ?? []);
+            // Only a truthiness flag is needed in the view; keeping the raw array
+            // in Livewire state bloats every subsequent request by several MB.
+            $this->reportData = true;
 
             $this->toast()->success('Report preview generated successfully')->send();
         } catch (\Exception $e) {
@@ -397,10 +402,10 @@ class Generate extends Component
             ->findOrFail($reportId);
 
         $payload = $report->report_data ?? [];
-        $this->reportData = $payload;
         $this->summaryMetrics = $report->summary_metrics ?? ($payload['summary_metrics'] ?? []);
         $this->tablesData = $payload['tables'] ?? ($payload['report_data']['tables'] ?? []);
         $this->narrative = $payload['narrative'] ?? ($payload['report_data']['narrative'] ?? []);
+        $this->reportData = true;
         $this->generatedReport = $report;
     }
 
